@@ -1,0 +1,1038 @@
+#!/usr/bin/env python3
+"""
+AL Window Profile CSV Generator v2.6
+Shop Floor Edition — Dark industrial GUI.
+Drag-and-drop reordering, menu bar, undo/redo.
+"""
+
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+import csv
+import json
+import copy
+from datetime import date
+from typing import List
+import os
+
+
+class WindowProfileGenerator:
+
+    CSV_HEADER = [
+        'id', 'ksn', 'ksnbar', 'ktn', 'ktnbar', 'l', 'r', 'code', 'info',
+        'width', 'height', 'trolley', 'box', 'orientation', 'reinf', 'reinfbar',
+        'pos', 'prono', 'offno', 'customer', 'date', 'nccode', 'isfix', 'colorcode',
+        'colorinfo', 'mainprofile', 'subcust', 'image', 'DATA1', 'DATA2', 'DATA3',
+        'DATA4', 'DATA5'
+    ]
+
+    COLOR_CODES = {
+        '1 White':     {'code': 883009, 'colorcode': '1'},
+        '2 Driftwood': {'code': 883011, 'colorcode': '2'},
+        '4 Black':     {'code': 883008, 'colorcode': '4'}
+    }
+
+    PROFILE_DESCRIPTIONS = {
+        883008: 'Main Frame - Upright (Fixed) -BL',
+        883009: 'Main Frame - Upright (Fixed) - WH',
+        883011: 'Main Frame - Upright (Fixed) - DR',
+        883048: 'Main Frame - Upright (Moving) -BL',
+        883049: 'Main Frame - Upright (Moving) -WH',
+        883051: 'Main Frame - Upright (Moving) -DR',
+        883013: 'Main Frame - Top/Bottom (Fixed Lite) -BL',
+        883014: 'Main Frame - Top/Bottom (Fixed Lite) -WH',
+        883016: 'Main Frame - Top/Bottom (Fixed Lite) -DR',
+        883068: 'Sash - Top/Bottom -BL',
+        883069: 'Sash - Top/Bottom -WH',
+        883071: 'Sash - Top/Bottom -DR',
+        883053: 'Sash - Upright (Pull) -BL',
+        883054: 'Sash - Upright (Pull) -WH',
+        883056: 'Sash - Upright (Pull) -DR',
+        883058: 'Sash - Upright (Moving Interlock) -BL',
+        883059: 'Sash - Upright (Moving Interlock) -WH',
+        883061: 'Sash - Upright (Moving Interlock) -DR'
+    }
+
+    COLOR_PROFILE_MAP = {
+        '1 White': {
+            'fixed': 883009, 'moving': 883049, 'top_bottom': 883014,
+            'sash_top_bottom': 883069, 'sash_pull': 883054, 'sash_moving': 883059
+        },
+        '2 Driftwood': {
+            'fixed': 883011, 'moving': 883051, 'top_bottom': 883016,
+            'sash_top_bottom': 883071, 'sash_pull': 883056, 'sash_moving': 883061
+        },
+        '4 Black': {
+            'fixed': 883008, 'moving': 883048, 'top_bottom': 883013,
+            'sash_top_bottom': 883068, 'sash_pull': 883053, 'sash_moving': 883058
+        }
+    }
+
+    # ── Dark industrial palette ─────────────────────────────────────
+    DARK    = '#1A1A2E'
+    PANEL   = '#16213E'
+    SURFACE = '#0F3460'
+    AMBER   = '#F5A623'
+    GREEN   = '#27AE60'
+    RED     = '#E74C3C'
+    CYAN    = '#00D2FF'
+    WHITE   = '#ECF0F1'
+    GREY    = '#7F8C8D'
+    BORDER  = '#2C3E6B'
+    DRAG_HL = '#1B4F72'
+
+    def get_profile_code(self, profile_type: str) -> int:
+        return self.COLOR_PROFILE_MAP[self.color.get()][profile_type]
+
+    # ================================================================
+    #  INIT
+    # ================================================================
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("WINDOW PROFILE GENERATOR  v2.6")
+        # auto-size to screen — works on laptops and desktops
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        self.root.geometry(f"{min(sw, 1600)}x{min(sh - 60, 900)}+0+0")
+        self.root.minsize(1024, 600)
+        self.root.configure(bg=self.DARK)
+        # maximize on Windows/Linux
+        try:
+            self.root.state('zoomed')
+        except tk.TclError:
+            pass
+
+        self.windows: list = []
+        self.dealer      = tk.StringVar()
+        self.tag         = tk.StringVar()
+        self.color       = tk.StringVar(value='4 Black')
+        self.window_type = tk.StringVar(value='Fixed Lite')
+        self.status_var  = tk.StringVar(value='READY')
+
+        # undo / redo stacks
+        self._undo_stack: list = []
+        self._redo_stack: list = []
+        self._MAX_UNDO = 30
+
+        # drag state
+        self._drag_item = None
+        self._drag_start_idx = -1
+
+        # config
+        self._config_path = os.path.join(os.path.expanduser('~'), '.window_profile_gen.json')
+        self._last_save_dir = self._load_config().get('last_save_dir', '')
+
+        self._styles()
+        self._build_menu()
+        self._build()
+
+        # keyboard shortcuts
+        self.root.bind('<Control-z>', lambda e: self.undo())
+        self.root.bind('<Control-y>', lambda e: self.redo())
+        self.root.bind('<Control-s>', lambda e: self.generate_csv())
+        self.root.bind('<Control-n>', lambda e: self.new_order())
+        self.root.bind('<Delete>',    lambda e: self.delete_sel())
+
+    def _load_config(self) -> dict:
+        try:
+            with open(self._config_path, 'r') as f:
+                return json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+
+    def _save_config(self, **kwargs):
+        cfg = self._load_config()
+        cfg.update(kwargs)
+        try:
+            with open(self._config_path, 'w') as f:
+                json.dump(cfg, f)
+        except OSError:
+            pass
+
+    # ── Undo / Redo ─────────────────────────────────────────────────
+    def _snapshot(self):
+        """Save current window list for undo."""
+        self._undo_stack.append(copy.deepcopy(self.windows))
+        if len(self._undo_stack) > self._MAX_UNDO:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+
+    def undo(self):
+        if not self._undo_stack:
+            self.status_var.set('NOTHING TO UNDO')
+            return
+        self._redo_stack.append(copy.deepcopy(self.windows))
+        self.windows = self._undo_stack.pop()
+        self._renumber()
+        self._refresh()
+        self.status_var.set('UNDO')
+
+    def redo(self):
+        if not self._redo_stack:
+            self.status_var.set('NOTHING TO REDO')
+            return
+        self._undo_stack.append(copy.deepcopy(self.windows))
+        self.windows = self._redo_stack.pop()
+        self._renumber()
+        self._refresh()
+        self.status_var.set('REDO')
+
+    # ================================================================
+    #  MENU BAR
+    # ================================================================
+    def _build_menu(self):
+        menubar = tk.Menu(self.root, bg=self.DARK, fg=self.WHITE,
+                          activebackground=self.SURFACE, activeforeground=self.AMBER,
+                          font=('Consolas', 10), relief='flat', borderwidth=0)
+
+        # ── File ────────────────────────────────────────────────────
+        file_menu = tk.Menu(menubar, tearoff=0, bg=self.PANEL, fg=self.WHITE,
+                            activebackground=self.SURFACE, activeforeground=self.AMBER,
+                            font=('Consolas', 10))
+        file_menu.add_command(label='New Order          Ctrl+N', command=self.new_order)
+        file_menu.add_separator()
+        file_menu.add_command(label='Import CSV...', command=self.import_csv)
+        file_menu.add_command(label='Generate CSV      Ctrl+S', command=self.generate_csv)
+        file_menu.add_separator()
+        file_menu.add_command(label='Exit', command=self.root.quit)
+        menubar.add_cascade(label=' FILE ', menu=file_menu)
+
+        # ── Edit ────────────────────────────────────────────────────
+        edit_menu = tk.Menu(menubar, tearoff=0, bg=self.PANEL, fg=self.WHITE,
+                            activebackground=self.SURFACE, activeforeground=self.AMBER,
+                            font=('Consolas', 10))
+        edit_menu.add_command(label='Undo               Ctrl+Z', command=self.undo)
+        edit_menu.add_command(label='Redo               Ctrl+Y', command=self.redo)
+        edit_menu.add_separator()
+        edit_menu.add_command(label='Duplicate Selected', command=self.dup_sel)
+        edit_menu.add_command(label='Delete Selected     Del', command=self.delete_sel)
+        edit_menu.add_separator()
+        edit_menu.add_command(label='Clear All Windows', command=self.clear_all)
+        menubar.add_cascade(label=' EDIT ', menu=edit_menu)
+
+        # ── View ────────────────────────────────────────────────────
+        view_menu = tk.Menu(menubar, tearoff=0, bg=self.PANEL, fg=self.WHITE,
+                            activebackground=self.SURFACE, activeforeground=self.AMBER,
+                            font=('Consolas', 10))
+        view_menu.add_command(label='Show Profile Summary', command=self.show_summary)
+        view_menu.add_command(label='Show Formulas Used', command=self.show_formulas)
+        menubar.add_cascade(label=' VIEW ', menu=view_menu)
+
+        # ── Help ────────────────────────────────────────────────────
+        help_menu = tk.Menu(menubar, tearoff=0, bg=self.PANEL, fg=self.WHITE,
+                            activebackground=self.SURFACE, activeforeground=self.AMBER,
+                            font=('Consolas', 10))
+        help_menu.add_command(label='Keyboard Shortcuts', command=self.show_shortcuts)
+        help_menu.add_command(label='About', command=self.show_about)
+        menubar.add_cascade(label=' HELP ', menu=help_menu)
+
+        self.root.config(menu=menubar)
+
+    # ── Menu actions ────────────────────────────────────────────────
+    def new_order(self):
+        if self.windows and not messagebox.askyesno('NEW ORDER', 'Discard current order?'):
+            return
+        self._snapshot()
+        self.windows.clear()
+        self.dealer.set('')
+        self.tag.set('')
+        self.color.set('4 Black')
+        self._refresh()
+        self.w_entry.delete(0, tk.END)
+        self.h_entry.delete(0, tk.END)
+        self.q_entry.delete(0, tk.END)
+        self.q_entry.insert(0, '1')
+        self.status_var.set('NEW ORDER')
+
+    def import_csv(self):
+        fn = filedialog.askopenfilename(
+            filetypes=[('CSV', '*.csv')],
+            initialdir=self._last_save_dir or None)
+        if not fn:
+            return
+        try:
+            with open(fn, 'r', encoding='utf-8') as f:
+                reader = csv.reader(f)
+                header = next(reader)
+                rows = list(reader)
+            if not rows:
+                messagebox.showwarning('IMPORT', 'CSV is empty')
+                return
+
+            self._snapshot()
+            # extract unique positions and reconstruct windows
+            seen_pos = {}
+            for row in rows:
+                pos = int(row[16])  # pos column
+                if pos not in seen_pos:
+                    w_mm = int(row[9]) / 10.0   # width in mm*10
+                    h_mm = int(row[10]) / 10.0   # height in mm*10
+                    # detect type from nccode
+                    nc = row[21]
+                    if 'SLIDING OX' in nc or 'MOVING OX' in nc:
+                        wtype = 'Sliding Window OX'
+                    elif 'SLIDING' in nc or 'MOVING' in nc:
+                        wtype = 'Sliding Window XO'
+                    else:
+                        wtype = 'Fixed Lite'
+                    seen_pos[pos] = {
+                        'number': pos,
+                        'width': round(w_mm / 25.4, 4),
+                        'height': round(h_mm / 25.4, 4),
+                        'width_mm': w_mm,
+                        'height_mm': h_mm,
+                        'type': wtype
+                    }
+            self.windows = [seen_pos[k] for k in sorted(seen_pos.keys())]
+            # extract dealer, tag, color from first row
+            if rows:
+                self.dealer.set(rows[0][19])
+                raw_tag = rows[0][27]  # subcust column
+                # strip prefix
+                for prefix in ['FXLITE_', 'XO_', 'OX_']:
+                    if raw_tag.startswith(prefix):
+                        raw_tag = raw_tag[len(prefix):]
+                        break
+                self.tag.set(raw_tag)
+
+            self._renumber()
+            self._refresh()
+            self._last_save_dir = os.path.dirname(fn)
+            self.status_var.set(f'IMPORTED {len(self.windows)} WINDOWS FROM {os.path.basename(fn)}')
+        except Exception as e:
+            messagebox.showerror('IMPORT ERROR', str(e))
+
+    def show_summary(self):
+        if not self.windows:
+            messagebox.showinfo('SUMMARY', 'No windows to summarize')
+            return
+        n = len(self.windows)
+        prof = sum(2 if w['type'] == 'Fixed Lite' else 6 for w in self.windows)
+        fl = sum(1 for w in self.windows if w['type'] == 'Fixed Lite')
+        xo = sum(1 for w in self.windows if w['type'] == 'Sliding Window XO')
+        ox = sum(1 for w in self.windows if w['type'] == 'Sliding Window OX')
+
+        lines = [
+            f'TOTAL WINDOWS:    {n}',
+            f'TOTAL PROFILES:   {prof}',
+            f'',
+            f'FIXED LITE:       {fl}  ({fl*2} profiles)',
+            f'SLIDING XO:       {xo}  ({xo*6} profiles)',
+            f'SLIDING OX:       {ox}  ({ox*6} profiles)',
+            f'',
+            f'DEALER:  {self.dealer.get()}',
+            f'TAG:     {self.tag.get()}',
+            f'COLOR:   {self.color.get()}',
+        ]
+        messagebox.showinfo('PROFILE SUMMARY', '\n'.join(lines))
+
+    def show_formulas(self):
+        lines = [
+            'FIXED LITE (height >= 14.5"):',
+            '  orientation = UPRIGHT',
+            '  ktnbar = (height + 1") × 10',
+            '',
+            'FIXED LITE (height < 14.5", min 12.75"):',
+            '  orientation = TOP/BOTTOM',
+            '  ktnbar = (width + 2") × 10',
+            '',
+            'SLIDING XO / OX:',
+            '  Main frame upright:',
+            '    ktnbar = (height + 1") × 10',
+            '  Sash top/bottom:',
+            '    ktnbar = ((width/2) + 0.625") × 10',
+            '  Sash upright:',
+            '    ktnbar = (height - 4.8125") × 10',
+            '',
+            'ALL dimensions in mm internally.',
+            '1" = 25.4mm. × 10 for ktnbar output.',
+        ]
+        messagebox.showinfo('FORMULAS', '\n'.join(lines))
+
+    def show_shortcuts(self):
+        lines = [
+            'KEYBOARD SHORTCUTS:',
+            '',
+            'Ctrl + N     New Order',
+            'Ctrl + S     Generate CSV',
+            'Ctrl + Z     Undo',
+            'Ctrl + Y     Redo',
+            'Delete       Delete Selected Window',
+            'Enter        Tab through W → H → Qty → Add',
+            '',
+            'MOUSE:',
+            'Click row         Select window',
+            'Drag row up/down  Reorder (live preview)',
+        ]
+        messagebox.showinfo('SHORTCUTS', '\n'.join(lines))
+
+    def show_about(self):
+        messagebox.showinfo('ABOUT',
+            'AL Window Profile CSV Generator\n'
+            'Version 2.6 — Shop Floor Edition\n\n'
+            'Dark industrial interface for\n'
+            'CNC profile cutting operations.\n\n'
+            'Generates CSV for WMP import.\n'
+            'Supports Fixed Lite, Sliding XO, Sliding OX.')
+
+    # ================================================================
+    #  STYLES
+    # ================================================================
+    def _styles(self):
+        s = ttk.Style()
+        s.theme_use('clam')
+        s.configure('.', background=self.DARK, foreground=self.WHITE, font=('Consolas', 10))
+        s.configure('Dark.TFrame',    background=self.DARK)
+        s.configure('Panel.TFrame',   background=self.PANEL)
+        s.configure('Amber.TFrame',   background=self.AMBER)
+
+        s.configure('Shop.TEntry', padding=5, font=('Consolas', 10),
+                    fieldbackground=self.SURFACE, foreground=self.WHITE,
+                    insertcolor=self.AMBER, borderwidth=2, relief='flat')
+        s.map('Shop.TEntry', fieldbackground=[('focus', '#0D2B4E')])
+
+        s.configure('Shop.TCombobox', padding=5, font=('Consolas', 10),
+                    fieldbackground=self.SURFACE, foreground=self.WHITE,
+                    selectbackground=self.SURFACE, selectforeground=self.WHITE,
+                    arrowcolor=self.AMBER)
+        s.map('Shop.TCombobox',
+              fieldbackground=[('readonly', self.SURFACE)],
+              selectbackground=[('readonly', self.SURFACE)],
+              selectforeground=[('readonly', self.WHITE)])
+
+        # Buttons — compact
+        for name, bg, fg in [
+            ('Green.TButton',    self.GREEN,   '#FFFFFF'),
+            ('Amber.TButton',    self.AMBER,   self.DARK),
+            ('Red.TButton',      self.RED,     '#FFFFFF'),
+            ('Dark.TButton',     self.BORDER,  self.WHITE),
+            ('Move.TButton',     self.SURFACE, self.CYAN),
+            ('Generate.TButton', self.GREEN,   '#FFFFFF'),
+        ]:
+            bold = 'bold'
+            pad = (10, 6)
+            fsize = 10
+            if name == 'Generate.TButton':
+                fsize = 12; pad = (20, 10)
+            elif name == 'Green.TButton':
+                fsize = 10; pad = (14, 8)
+            elif name == 'Move.TButton':
+                fsize = 10; pad = (12, 7)
+            elif name == 'Dark.TButton':
+                fsize = 9; pad = (8, 5)
+            s.configure(name, font=('Consolas', fsize, bold), padding=pad,
+                        background=bg, foreground=fg)
+
+        # Treeview — compact rows
+        s.configure('Shop.Treeview', rowheight=26, font=('Consolas', 10),
+                    background=self.PANEL, fieldbackground=self.PANEL,
+                    foreground=self.WHITE, borderwidth=0)
+        s.configure('Shop.Treeview.Heading', font=('Consolas', 9, 'bold'),
+                    background=self.SURFACE, foreground=self.AMBER,
+                    borderwidth=0, padding=5)
+        s.map('Shop.Treeview',
+              background=[('selected', self.SURFACE)],
+              foreground=[('selected', self.CYAN)])
+        s.configure('Shop.Vertical.TScrollbar',
+                    background=self.BORDER, troughcolor=self.PANEL,
+                    arrowcolor=self.AMBER)
+
+        s.configure('Small.TEntry', padding=4, font=('Consolas', 10),
+                    fieldbackground=self.SURFACE, foreground=self.CYAN,
+                    insertcolor=self.AMBER)
+
+    # ================================================================
+    #  BUILD
+    # ================================================================
+    def _build(self):
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(2, weight=1)
+
+        self._build_header()
+        self._build_stats()
+
+        body = ttk.Frame(self.root, style='Dark.TFrame')
+        body.grid(row=2, column=0, sticky='nsew', padx=10, pady=(4, 0))
+        body.columnconfigure(0, weight=0, minsize=340)
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        self._build_left(body)
+        self._build_right(body)
+        self._build_statusbar()
+
+    def _build_header(self):
+        hdr = tk.Frame(self.root, bg=self.DARK)
+        hdr.grid(row=0, column=0, sticky='ew')
+        tk.Frame(hdr, bg=self.AMBER, height=3).pack(fill='x')
+        inner = tk.Frame(hdr, bg=self.DARK, padx=16, pady=6)
+        inner.pack(fill='x')
+        left = tk.Frame(inner, bg=self.DARK)
+        left.pack(side='left')
+        tk.Label(left, text='▣  WINDOW PROFILE GENERATOR',
+                 font=('Consolas', 14, 'bold'), fg=self.AMBER, bg=self.DARK).pack(side='left')
+        tk.Label(left, text='v2.6',
+                 font=('Consolas', 9), fg=self.GREY, bg=self.DARK)\
+            .pack(side='left', padx=(10, 0), pady=(3, 0))
+        tk.Label(inner, text='AL PROFILE CSV',
+                 font=('Consolas', 9, 'bold'), fg=self.BORDER, bg=self.DARK).pack(side='right')
+
+    def _build_stats(self):
+        bar = tk.Frame(self.root, bg=self.PANEL, padx=10, pady=4)
+        bar.grid(row=1, column=0, sticky='ew', padx=10, pady=(4, 0))
+        self._stats = {}
+        for i, (key, label) in enumerate([
+            ('win', 'WINDOWS'), ('prof', 'PROFILES'), ('fl', 'FIXED'),
+            ('xo', 'XO'), ('ox', 'OX')
+        ]):
+            f = tk.Frame(bar, bg=self.PANEL, padx=10, pady=2)
+            f.pack(side='left', fill='y', padx=(0, 2))
+            val = tk.Label(f, text='0', font=('Consolas', 20, 'bold'), fg=self.CYAN, bg=self.PANEL)
+            val.pack(anchor='w')
+            tk.Label(f, text=label, font=('Consolas', 7, 'bold'), fg=self.GREY, bg=self.PANEL).pack(anchor='w')
+            self._stats[key] = val
+            if i < 4:
+                tk.Frame(bar, bg=self.BORDER, width=1).pack(side='left', fill='y', padx=6, pady=2)
+
+        info = tk.Frame(bar, bg=self.PANEL)
+        info.pack(side='right', padx=(16, 0))
+        self._info_dealer = tk.Label(info, text='DEALER: ---', font=('Consolas', 9, 'bold'),
+                                     fg=self.GREY, bg=self.PANEL, anchor='e')
+        self._info_dealer.pack(anchor='e')
+        self._info_tag = tk.Label(info, text='TAG: ---', font=('Consolas', 9, 'bold'),
+                                  fg=self.GREY, bg=self.PANEL, anchor='e')
+        self._info_tag.pack(anchor='e')
+        self._info_color = tk.Label(info, text='COLOR: 4 Black', font=('Consolas', 9, 'bold'),
+                                    fg=self.AMBER, bg=self.PANEL, anchor='e')
+        self._info_color.pack(anchor='e')
+        self.dealer.trace_add('write', lambda *_: self._update_info())
+        self.tag.trace_add('write', lambda *_: self._update_info())
+        self.color.trace_add('write', lambda *_: self._update_info())
+
+    def _build_statusbar(self):
+        sbar = tk.Frame(self.root, bg=self.DARK, height=28)
+        sbar.grid(row=3, column=0, sticky='ew')
+        sbar.grid_propagate(False)
+        tk.Frame(sbar, bg=self.AMBER, height=1).pack(fill='x')
+        inner = tk.Frame(sbar, bg=self.DARK)
+        inner.pack(fill='both', expand=True, padx=20)
+        tk.Label(inner, text='STATUS:', font=('Consolas', 9, 'bold'),
+                 fg=self.GREY, bg=self.DARK).pack(side='left')
+        tk.Label(inner, textvariable=self.status_var, font=('Consolas', 10, 'bold'),
+                 fg=self.CYAN, bg=self.DARK).pack(side='left', padx=(6, 0))
+        tk.Label(inner, text=f'  |  {date.today().strftime("%Y-%m-%d")}',
+                 font=('Consolas', 9), fg=self.GREY, bg=self.DARK).pack(side='right')
+
+    # ── LEFT PANEL ──────────────────────────────────────────────────
+    def _build_left(self, parent):
+        outer = tk.Frame(parent, bg=self.BORDER, padx=2, pady=2)
+        outer.grid(row=0, column=0, sticky='nsew', padx=(0, 6))
+
+        # scrollable canvas — works on any screen height
+        self._left_canvas = tk.Canvas(outer, bg=self.PANEL, highlightthickness=0, width=320)
+        self._left_canvas.pack(side='left', fill='both', expand=True)
+        lsb = ttk.Scrollbar(outer, orient='vertical', command=self._left_canvas.yview,
+                             style='Shop.Vertical.TScrollbar')
+        lsb.pack(side='right', fill='y')
+        self._left_canvas.configure(yscrollcommand=lsb.set)
+
+        left = tk.Frame(self._left_canvas, bg=self.PANEL, padx=12, pady=8)
+        self._left_win = self._left_canvas.create_window((0, 0), window=left, anchor='nw')
+
+        def _on_left_cfg(e):
+            self._left_canvas.configure(scrollregion=self._left_canvas.bbox('all'))
+        left.bind('<Configure>', _on_left_cfg)
+        self._left_canvas.bind('<Configure>',
+            lambda e: self._left_canvas.itemconfig(self._left_win, width=e.width))
+
+        # mousewheel only when cursor is over left panel
+        def _bind_mw(e):
+            self._left_canvas.bind_all('<MouseWheel>',
+                lambda ev: self._left_canvas.yview_scroll(int(-1*(ev.delta/120)), 'units'))
+        def _unbind_mw(e):
+            self._left_canvas.unbind_all('<MouseWheel>')
+        self._left_canvas.bind('<Enter>', _bind_mw)
+        self._left_canvas.bind('<Leave>', _unbind_mw)
+
+        left.columnconfigure(1, weight=1)
+        r = 0
+
+        # PROJECT
+        self._slabel(left, r, '// PROJECT SETUP'); r += 1
+        for lbl, var in [('DEALER', self.dealer), ('TAG', self.tag)]:
+            tk.Label(left, text=lbl, font=('Consolas', 8, 'bold'),
+                     fg=self.GREY, bg=self.PANEL).grid(row=r, column=0, sticky='w', pady=(3, 0)); r += 1
+            ttk.Entry(left, textvariable=var, style='Shop.TEntry')\
+                .grid(row=r, column=0, columnspan=2, sticky='ew', pady=(0, 2)); r += 1
+        tk.Label(left, text='COLOR', font=('Consolas', 8, 'bold'),
+                 fg=self.GREY, bg=self.PANEL).grid(row=r, column=0, sticky='w', pady=(3, 0)); r += 1
+        ttk.Combobox(left, textvariable=self.color, values=list(self.COLOR_CODES.keys()),
+                     state='readonly', style='Shop.TCombobox')\
+            .grid(row=r, column=0, columnspan=2, sticky='ew', pady=(0, 2)); r += 1
+
+        # ADD WINDOWS
+        tk.Frame(left, bg=self.BORDER, height=1).grid(row=r, column=0, columnspan=2, sticky='ew', pady=6); r += 1
+        self._slabel(left, r, '// ADD WINDOWS'); r += 1
+
+        tk.Label(left, text='TYPE', font=('Consolas', 8, 'bold'),
+                 fg=self.GREY, bg=self.PANEL).grid(row=r, column=0, sticky='w', pady=(3, 0)); r += 1
+        ttk.Combobox(left, textvariable=self.window_type,
+                     values=['Fixed Lite', 'Sliding Window XO', 'Sliding Window OX'],
+                     state='readonly', style='Shop.TCombobox')\
+            .grid(row=r, column=0, columnspan=2, sticky='ew', pady=(0, 3)); r += 1
+
+        dim = tk.Frame(left, bg=self.PANEL)
+        dim.grid(row=r, column=0, columnspan=2, sticky='ew', pady=1); r += 1
+        dim.columnconfigure(1, weight=1); dim.columnconfigure(3, weight=1)
+        tk.Label(dim, text='W"', font=('Consolas', 9, 'bold'), fg=self.AMBER, bg=self.PANEL).grid(row=0, column=0)
+        self.w_entry = ttk.Entry(dim, style='Shop.TEntry', width=9)
+        self.w_entry.grid(row=0, column=1, sticky='ew', padx=(3, 10))
+        tk.Label(dim, text='H"', font=('Consolas', 9, 'bold'), fg=self.AMBER, bg=self.PANEL).grid(row=0, column=2)
+        self.h_entry = ttk.Entry(dim, style='Shop.TEntry', width=9)
+        self.h_entry.grid(row=0, column=3, sticky='ew', padx=(3, 0))
+
+        qf = tk.Frame(left, bg=self.PANEL)
+        qf.grid(row=r, column=0, columnspan=2, sticky='w', pady=(3, 0)); r += 1
+        tk.Label(qf, text='QTY', font=('Consolas', 9, 'bold'), fg=self.AMBER, bg=self.PANEL).pack(side='left')
+        self.q_entry = ttk.Entry(qf, style='Shop.TEntry', width=4)
+        self.q_entry.insert(0, '1')
+        self.q_entry.pack(side='left', padx=(6, 0))
+
+        ttk.Button(left, text='➕ ADD WINDOW(S)', command=self.add_window, style='Green.TButton')\
+            .grid(row=r, column=0, columnspan=2, sticky='ew', pady=(8, 2)); r += 1
+        ub = tk.Frame(left, bg=self.PANEL)
+        ub.grid(row=r, column=0, columnspan=2, sticky='ew', pady=1); r += 1
+        ttk.Button(ub, text='DUP LAST', command=self.dup_last, style='Dark.TButton')\
+            .pack(side='left', fill='x', expand=True, padx=(0, 2))
+        ttk.Button(ub, text='CLEAR', command=self.clear_fields, style='Dark.TButton')\
+            .pack(side='left', fill='x', expand=True)
+
+        # OUTPUT
+        tk.Frame(left, bg=self.BORDER, height=1).grid(row=r, column=0, columnspan=2, sticky='ew', pady=6); r += 1
+        self._slabel(left, r, '// OUTPUT'); r += 1
+        ttk.Button(left, text='📊 GENERATE CSV', command=self.generate_csv, style='Generate.TButton')\
+            .grid(row=r, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+
+        self.w_entry.bind('<Return>', lambda e: self.h_entry.focus())
+        self.h_entry.bind('<Return>', lambda e: self.q_entry.focus())
+        self.q_entry.bind('<Return>', lambda e: self.add_window())
+
+    # ── RIGHT PANEL ─────────────────────────────────────────────────
+    def _build_right(self, parent):
+        outer = tk.Frame(parent, bg=self.BORDER, padx=2, pady=2)
+        outer.grid(row=0, column=1, sticky='nsew', padx=(6, 0))
+        right = tk.Frame(outer, bg=self.PANEL, padx=12, pady=8)
+        right.pack(fill='both', expand=True)
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(1, weight=1)
+
+        self._slabel(right, 0, '// WINDOW LIST — CLICK TO SELECT  •  DRAG TO REORDER')
+
+        # Tree
+        tw = tk.Frame(right, bg=self.PANEL)
+        tw.grid(row=1, column=0, sticky='nsew', pady=(8, 0))
+        tw.columnconfigure(0, weight=1); tw.rowconfigure(0, weight=1)
+
+        cols = ('pos', 'type', 'w_in', 'h_in', 'w_mm', 'h_mm', 'prof')
+        self.tree = ttk.Treeview(tw, columns=cols, show='headings',
+                                 selectmode='browse', style='Shop.Treeview')
+        heads  = {'pos': 'POS', 'type': 'TYPE', 'w_in': 'W (in)',
+                  'h_in': 'H (in)', 'w_mm': 'W (mm)', 'h_mm': 'H (mm)', 'prof': 'PROFILES'}
+        widths = {'pos': 60, 'type': 180, 'w_in': 110, 'h_in': 110,
+                  'w_mm': 120, 'h_mm': 120, 'prof': 85}
+        for c in cols:
+            self.tree.heading(c, text=heads[c])
+            self.tree.column(c, width=widths[c], minwidth=widths[c],
+                             anchor=tk.W if c == 'type' else tk.CENTER)
+        vsb = ttk.Scrollbar(tw, orient='vertical', command=self.tree.yview,
+                            style='Shop.Vertical.TScrollbar')
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.grid(row=0, column=0, sticky='nsew')
+        vsb.grid(row=0, column=1, sticky='ns')
+
+        # Drag-and-drop bindings
+        self.tree.bind('<ButtonPress-1>',   self._drag_start)
+        self.tree.bind('<B1-Motion>',       self._drag_motion)
+        self.tree.bind('<ButtonRelease-1>', self._drag_end)
+
+        # Selection info
+        self.sel_label = tk.Label(right, text='NO SELECTION', font=('Consolas', 9, 'bold'),
+                                  fg=self.AMBER, bg=self.PANEL, anchor='w')
+        self.sel_label.grid(row=2, column=0, sticky='w', pady=(6, 3))
+
+        # ── Action bar ──────────────────────────────────────────────
+        bar = tk.Frame(right, bg=self.PANEL)
+        bar.grid(row=3, column=0, sticky='ew')
+
+        ttk.Button(bar, text='⬆  UP', command=self.move_up, style='Move.TButton')\
+            .pack(side='left', padx=(0, 4))
+        ttk.Button(bar, text='⬇  DOWN', command=self.move_down, style='Move.TButton')\
+            .pack(side='left', padx=(0, 12))
+
+        # Move to position
+        tk.Label(bar, text='MOVE TO POS:', font=('Consolas', 9, 'bold'),
+                 fg=self.GREY, bg=self.PANEL).pack(side='left', padx=(0, 4))
+        self.moveto_entry = ttk.Entry(bar, style='Small.TEntry', width=4)
+        self.moveto_entry.pack(side='left', padx=(0, 4))
+        self.moveto_entry.bind('<Return>', lambda e: self._move_to_pos())
+        ttk.Button(bar, text='GO', command=self._move_to_pos, style='Amber.TButton')\
+            .pack(side='left', padx=(0, 12))
+
+        ttk.Button(bar, text='📋 DUP', command=self.dup_sel, style='Amber.TButton')\
+            .pack(side='left', padx=(0, 4))
+        ttk.Button(bar, text='🗑 DEL', command=self.delete_sel, style='Red.TButton')\
+            .pack(side='left', padx=(0, 4))
+        ttk.Button(bar, text='CLEAR ALL', command=self.clear_all, style='Red.TButton')\
+            .pack(side='right')
+
+        self.tree_info = tk.Label(right, text='NO WINDOWS ADDED  •  DRAG ROWS TO REORDER',
+                                  font=('Consolas', 8), fg=self.GREY, bg=self.PANEL, anchor='w')
+        self.tree_info.grid(row=4, column=0, sticky='w', pady=(4, 0))
+
+        self.tree.bind('<<TreeviewSelect>>', self._on_select)
+
+    # ── Helpers ─────────────────────────────────────────────────────
+    def _slabel(self, parent, row, text):
+        tk.Label(parent, text=text, font=('Consolas', 9, 'bold'),
+                 fg=self.AMBER, bg=self.PANEL, anchor='w')\
+            .grid(row=row, column=0, columnspan=2, sticky='w', pady=(0, 6))
+
+    def _renumber(self):
+        for i, w in enumerate(self.windows, 1):
+            w['number'] = i
+
+    def _refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        for w in self.windows:
+            p = 2 if w['type'] == 'Fixed Lite' else 6
+            self.tree.insert('', 'end', values=(
+                w['number'], w['type'], w['width'], w['height'],
+                w['width_mm'], w['height_mm'], p))
+        self._update_stats()
+        self.sel_label.config(text='NO SELECTION')
+
+    def _update_stats(self):
+        n = len(self.windows)
+        prof = sum(2 if w['type'] == 'Fixed Lite' else 6 for w in self.windows)
+        self._stats['win'].config(text=str(n))
+        self._stats['prof'].config(text=str(prof))
+        self._stats['fl'].config(text=str(sum(1 for w in self.windows if w['type'] == 'Fixed Lite')))
+        self._stats['xo'].config(text=str(sum(1 for w in self.windows if w['type'] == 'Sliding Window XO')))
+        self._stats['ox'].config(text=str(sum(1 for w in self.windows if w['type'] == 'Sliding Window OX')))
+        self.tree_info.config(
+            text=f'{n} WINDOW(S)  •  {prof} PROFILES  •  DRAG ROWS TO REORDER' if n
+            else 'NO WINDOWS ADDED  •  DRAG ROWS TO REORDER')
+
+    def _update_info(self):
+        self._info_dealer.config(text=f'DEALER: {(self.dealer.get() or "---").upper()}')
+        self._info_tag.config(text=f'TAG: {(self.tag.get() or "---").upper()}')
+        self._info_color.config(text=f'COLOR: {self.color.get()}')
+
+    def _sel_index(self) -> int:
+        sel = self.tree.selection()
+        if not sel:
+            return -1
+        return int(self.tree.item(sel[0])['values'][0]) - 1
+
+    def _select_row(self, idx: int):
+        children = self.tree.get_children()
+        if 0 <= idx < len(children):
+            self.tree.selection_set(children[idx])
+            self.tree.see(children[idx])
+            self._on_select(None)
+
+    def _on_select(self, _event):
+        idx = self._sel_index()
+        if idx < 0:
+            self.sel_label.config(text='NO SELECTION')
+            return
+        w = self.windows[idx]
+        self.sel_label.config(
+            text=f'▶ POS {w["number"]}  —  {w["type"].upper()}  {w["width"]}" × {w["height"]}"')
+        # auto-fill move-to with current pos
+        self.moveto_entry.delete(0, tk.END)
+        self.moveto_entry.insert(0, str(w['number']))
+
+    # ================================================================
+    #  DRAG AND DROP
+    # ================================================================
+    def _drag_start(self, event):
+        """Record which item we started dragging."""
+        item = self.tree.identify_row(event.y)
+        if not item:
+            self._drag_item = None
+            return
+        # let normal selection happen
+        self._drag_item = item
+        vals = self.tree.item(item)['values']
+        self._drag_start_idx = int(vals[0]) - 1  # 0-based
+        self._snapshot()  # save state before drag
+
+    def _drag_motion(self, event):
+        """As mouse moves, swap rows live."""
+        if not self._drag_item or not self.windows:
+            return
+        # which row is mouse over?
+        target = self.tree.identify_row(event.y)
+        if not target or target == self._drag_item:
+            return
+
+        # get indices
+        src_vals = self.tree.item(self._drag_item)['values']
+        tgt_vals = self.tree.item(target)['values']
+        src_idx = int(src_vals[0]) - 1
+        tgt_idx = int(tgt_vals[0]) - 1
+
+        if src_idx == tgt_idx:
+            return
+
+        # move in data
+        item = self.windows.pop(src_idx)
+        self.windows.insert(tgt_idx, item)
+        self._renumber()
+
+        # rebuild tree
+        self.tree.delete(*self.tree.get_children())
+        for w in self.windows:
+            p = 2 if w['type'] == 'Fixed Lite' else 6
+            iid = self.tree.insert('', 'end', values=(
+                w['number'], w['type'], w['width'], w['height'],
+                w['width_mm'], w['height_mm'], p))
+            if w['number'] - 1 == tgt_idx:
+                self._drag_item = iid
+
+        # keep selection on the dragged item
+        self.tree.selection_set(self._drag_item)
+        self.tree.see(self._drag_item)
+
+    def _drag_end(self, event):
+        """Finalize drag."""
+        if self._drag_item and self.windows:
+            curr_idx = self._sel_index()
+            if curr_idx == self._drag_start_idx:
+                # didn't actually move — pop the undo snapshot
+                if self._undo_stack:
+                    self._undo_stack.pop()
+            else:
+                self.status_var.set(
+                    f'MOVED FROM POS {self._drag_start_idx + 1} → POS {curr_idx + 1}')
+            self._update_stats()
+            self._on_select(None)
+        self._drag_item = None
+        self._drag_start_idx = -1
+
+    # ── Move to position ────────────────────────────────────────────
+    def _move_to_pos(self):
+        src = self._sel_index()
+        if src < 0:
+            messagebox.showwarning('WARNING', 'Select a window first')
+            return
+        try:
+            target = int(self.moveto_entry.get()) - 1  # 0-based
+            if target < 0 or target >= len(self.windows):
+                raise ValueError
+        except ValueError:
+            messagebox.showerror('ERROR', f'Enter a position between 1 and {len(self.windows)}')
+            return
+        if src == target:
+            return
+
+        self._snapshot()
+        item = self.windows.pop(src)
+        self.windows.insert(target, item)
+        self._renumber()
+        self._refresh()
+        self._select_row(target)
+        self.status_var.set(f'MOVED POS {src + 1} → POS {target + 1}')
+
+    # ================================================================
+    #  ACTIONS
+    # ================================================================
+    def add_window(self):
+        w_str, h_str = self.w_entry.get().strip(), self.h_entry.get().strip()
+        if not w_str or not h_str:
+            messagebox.showerror('ERROR', 'Enter width and height'); return
+        try:
+            width, height = float(w_str), float(h_str)
+            if width <= 0 or height <= 0: raise ValueError
+        except ValueError:
+            messagebox.showerror('ERROR', 'Width / height must be positive numbers'); return
+        try:
+            qty = int(self.q_entry.get())
+            if qty <= 0: raise ValueError
+            if qty > 100 and not messagebox.askyesno('CONFIRM', f'Add {qty} windows?'): return
+        except ValueError:
+            messagebox.showerror('ERROR', 'Qty must be a positive integer'); return
+
+        wtype = self.window_type.get()
+        if wtype == 'Fixed Lite' and height < 12.75:
+            messagebox.showerror('ERROR', f'Height {height}" below 12.75" minimum\n— cannot run on machine')
+            return
+
+        self._snapshot()
+        wm, hm = round(width * 25.4, 2), round(height * 25.4, 2)
+        narrow = []
+        for _ in range(qty):
+            self.windows.append({'number': 0, 'width': width, 'height': height,
+                                 'width_mm': wm, 'height_mm': hm, 'type': wtype})
+            if wtype == 'Fixed Lite' and height < 14.5:
+                narrow.append(len(self.windows))
+        self._renumber(); self._refresh()
+        if narrow:
+            messagebox.showinfo('NARROW', f"Pos {', '.join(map(str, narrow))}: height < 14.5\"\n→ TOP/BOTTOM, ktnbar = width+2\"")
+        self.q_entry.select_range(0, tk.END); self.q_entry.focus()
+        self.status_var.set(f'ADDED {qty} {wtype.upper()}  —  TOTAL: {len(self.windows)}')
+
+    def dup_last(self):
+        if not self.windows: return
+        self._snapshot()
+        self.windows.append({**self.windows[-1]})
+        self._renumber(); self._refresh()
+        self._select_row(len(self.windows) - 1)
+
+    def dup_sel(self):
+        idx = self._sel_index()
+        if idx < 0: messagebox.showwarning('WARNING', 'Select a window first'); return
+        self._snapshot()
+        self.windows.insert(idx + 1, {**self.windows[idx]})
+        self._renumber(); self._refresh(); self._select_row(idx + 1)
+
+    def delete_sel(self):
+        idx = self._sel_index()
+        if idx < 0: return
+        self._snapshot()
+        self.windows.pop(idx)
+        self._renumber(); self._refresh()
+        self._select_row(min(idx, len(self.windows) - 1))
+        self.status_var.set(f'DELETED  —  {len(self.windows)} REMAINING')
+
+    def clear_all(self):
+        if self.windows and messagebox.askyesno('CONFIRM', 'Clear ALL windows?'):
+            self._snapshot()
+            self.windows.clear(); self._refresh(); self.status_var.set('ALL CLEARED')
+
+    def clear_fields(self):
+        self.w_entry.delete(0, tk.END); self.h_entry.delete(0, tk.END)
+        self.q_entry.delete(0, tk.END); self.q_entry.insert(0, '1')
+        self.w_entry.focus()
+
+    def move_up(self):
+        idx = self._sel_index()
+        if idx <= 0: return
+        self._snapshot()
+        self.windows[idx - 1], self.windows[idx] = self.windows[idx], self.windows[idx - 1]
+        self._renumber(); self._refresh(); self._select_row(idx - 1)
+
+    def move_down(self):
+        idx = self._sel_index()
+        if idx < 0 or idx >= len(self.windows) - 1: return
+        self._snapshot()
+        self.windows[idx], self.windows[idx + 1] = self.windows[idx + 1], self.windows[idx]
+        self._renumber(); self._refresh(); self._select_row(idx + 1)
+
+    # ================================================================
+    #  CSV GENERATION  (v2.6)
+    # ================================================================
+    def generate_csv(self):
+        if not self.windows:
+            messagebox.showerror('ERROR', 'Add at least one window'); return
+        if not self.dealer.get() or not self.tag.get():
+            messagebox.showerror('ERROR', 'Fill in Dealer and Tag'); return
+        fn = filedialog.asksaveasfilename(
+            defaultextension='.csv', filetypes=[('CSV', '*.csv')],
+            initialfile=f"{self.tag.get()}_windows.csv",
+            initialdir=self._last_save_dir or None)
+        if not fn: return
+        try:
+            rows = self._gen_all()
+            with open(fn, 'w', newline='', encoding='utf-8') as f:
+                csv.writer(f).writerow(self.CSV_HEADER)
+                csv.writer(f).writerows(rows)
+            self._last_save_dir = os.path.dirname(fn)
+            self._save_config(last_save_dir=self._last_save_dir)
+            messagebox.showinfo('DONE',
+                f"Saved: {os.path.basename(fn)}\nWindows: {len(self.windows)}\nProfiles: {len(rows)}")
+            self.status_var.set(f'SAVED {os.path.basename(fn)}  ({len(rows)} ROWS)')
+        except Exception as e:
+            messagebox.showerror('ERROR', str(e))
+
+    def _gen_all(self) -> List[list]:
+        cc = self.COLOR_CODES[self.color.get()]['colorcode']
+        today = date.today().strftime('%Y-%m-%d')
+        rows, rid = [], 1
+        for w in self.windows:
+            fn = {'Fixed Lite': self._fl, 'Sliding Window XO': self._xo,
+                  'Sliding Window OX': self._ox}.get(w['type'])
+            if not fn: continue
+            new = fn(w, cc, today, rid); rows.extend(new); rid += len(new)
+        return rows
+
+    def _mkrow(self, sid, k, code, desc, wm10, hm10, orient, pos, nc, today, cc, tag):
+        return [sid, 1, 1, 1, k, 90, 90, code, desc, wm10, hm10, 0, 0, orient, 0, 0, pos, 0, 0,
+                self.dealer.get(), today, nc, 0, cc, self.color.get(), code, tag, '', '', '', '', '', '']
+
+    def _fl(self, w, cc, today, sid):
+        tag = f"FXLITE_{self.tag.get()}"
+        wm, hm, pos = w['width_mm'], w['height_mm'], w['number']
+        code = self.get_profile_code('fixed')
+        desc = self.PROFILE_DESCRIPTIONS[code]
+        wm10, hm10 = int(round(wm * 10)), int(round(hm * 10))
+        if w['height'] < 14.5:
+            o, k = 'TOP/BOTTOM', int(round((wm + 2 * 25.4) * 10))
+        else:
+            o, k = 'UPRIGHT', int(round((hm + 25.4) * 10))
+        return [self._mkrow(sid + i, k, code, desc, wm10, hm10, o, pos,
+                            'Z MF_UPRIGHT_FIXED', today, cc, tag) for i in range(2)]
+
+    def _xo(self, w, cc, today, sid):
+        tag = f"XO_{self.tag.get()}"
+        wm, hm, pos = w['width_mm'], w['height_mm'], w['number']
+        wm10, hm10 = int(round(wm * 10)), int(round(hm * 10))
+        fc, mc = self.get_profile_code('fixed'), self.get_profile_code('moving')
+        stc = self.get_profile_code('sash_top_bottom')
+        smc, spc = self.get_profile_code('sash_moving'), self.get_profile_code('sash_pull')
+        uk = int(round((hm + 25.4) * 10))
+        sk = int(round(((wm / 2) + 0.625 * 25.4) * 10))
+        vk = int(round((hm - 4.8125 * 25.4) * 10))
+        P = self.PROFILE_DESCRIPTIONS
+        specs = [
+            (fc, P[fc], 'UPRIGHT', uk, 'Z MF_UPRIGHT FIXED SLIDING'),
+            (mc, P[mc], 'UPRIGHT', uk, 'Z MF_UPRIGHT MOVING SLIDING'),
+            (stc, P[stc], 'BOTTOM', sk, 'Z SASH TOP'),
+            (stc, P[stc], 'TOP', sk, 'Z SASH BOTTOM'),
+            (smc, P[smc], 'LEFT', vk, 'Z AL SASH UPRIGHT MOVING XO'),
+            (spc, P[spc], 'RIGHT', vk, 'Z SASH PULL UPRIGHT'),
+        ]
+        return [self._mkrow(sid + i, k, c, d, wm10, hm10, o, pos, nc, today, cc, tag)
+                for i, (c, d, o, k, nc) in enumerate(specs)]
+
+    def _ox(self, w, cc, today, sid):
+        tag = f"OX_{self.tag.get()}"
+        wm, hm, pos = w['width_mm'], w['height_mm'], w['number']
+        wm10, hm10 = int(round(wm * 10)), int(round(hm * 10))
+        fc, mc = self.get_profile_code('fixed'), self.get_profile_code('moving')
+        stc = self.get_profile_code('sash_top_bottom')
+        smc, spc = self.get_profile_code('sash_moving'), self.get_profile_code('sash_pull')
+        uk = int(round((hm + 25.4) * 10))
+        sk = int(round(((wm / 2) + 0.625 * 25.4) * 10))
+        vk = int(round((hm - 4.8125 * 25.4) * 10))
+        P = self.PROFILE_DESCRIPTIONS
+        specs = [
+            (fc, P[fc], 'UPRIGHT', uk, 'Z MF_UPRIGHT FIXED SLIDING OX'),
+            (mc, P[mc], 'UPRIGHT', uk, 'Z MF_UPRIGHT MOVING SLIDING OX'),
+            (stc, P[stc], 'TOP', sk, 'Z SASH TOP'),
+            (stc, P[stc], 'BOTTOM', sk, 'Z SASH BOTTOM'),
+            (smc, P[smc], 'LEFT', vk, 'Z AL SASH UPRIGHT MOVING OX'),
+            (spc, P[spc], 'RIGHT', vk, 'Z SASH PULL UPRIGHT'),
+        ]
+        return [self._mkrow(sid + i, k, c, d, wm10, hm10, o, pos, nc, today, cc, tag)
+                for i, (c, d, o, k, nc) in enumerate(specs)]
+
+
+def main():
+    root = tk.Tk()
+    WindowProfileGenerator(root)
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,10 @@
+id,ksn,ksnbar,ktn,ktnbar,l,r,code,info,width,height,trolley,box,orientation,reinf
+1,1,60000,1,9144,90,90,882251,DOOR - 001 Jamb & Header White ,18288,20320,0,0,Top,0
+2,1,60000,1,21231,90,90,882251,DOOR - 001 Jamb & Header White ,18288,20320,0,0,Left,0
+3,1,60000,1,21231,90,90,882251,DOOR - 001 Jamb & Header White ,18288,20320,0,0,Right,0
+4,1,60000,1,9144,90,90,881364,DOOR - 004 Low Threshold - Clear Anodized,18288,20320,0,0,Bottom,0
+5,1,60000,1,8109,90,90,881294,DOOR - 101 Hollow Slab White,18288,20320,0,0,Top,0
+6,1,60000,1,20421,90,90,881294,DOOR - 101 Hollow Slab White,18288,20320,0,0,Left,0
+7,1,60000,1,20421,90,90,881294,DOOR - 101 Hollow Slab White,18288,20320,0,0,Right,0
+8,1,60000,1,8109,90,90,881294,DOOR - 101 Hollow Slab White,18288,20320,0,0,Bottom,0
+9,1,60000,1,7360,90,90,881301,DOOR - 150 Hollow Kick Transom White,2630,7360,0,0,Transom,0
